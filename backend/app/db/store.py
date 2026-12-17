@@ -2,17 +2,25 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
+from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
 
 from dotenv import find_dotenv, load_dotenv
+from pymongo import ReturnDocument
+from pymongo.errors import DuplicateKeyError
 
 from app.db.mongodb import MongoDBClient
 
 load_dotenv(find_dotenv(usecwd=True))
 
 _BACKEND_DIR = Path(__file__).resolve().parents[2]
+
+
+class DuplicateOrgRecordError(RuntimeError):
+    pass
 
 
 def _sqlite_path() -> Path:
@@ -784,6 +792,148 @@ class DataStore:
             return items
 
     @classmethod
+    def list_org_transactions(
+        cls,
+        organization_id: str,
+        *,
+        search: str = '',
+        customer_id: str = '',
+        country: str = 'All',
+        transaction_type: str = '',
+        date_from: str = '',
+        date_to: str = '',
+        min_amount: float | None = None,
+        max_amount: float | None = None,
+        sort_by: str = 'date',
+        sort_order: str = 'desc',
+        page: int = 1,
+        page_size: int = 25,
+    ) -> tuple[list[dict[str, Any]], int]:
+        if not organization_id:
+            raise ValueError('Organization-scoped transaction queries require organization_id')
+
+        query: dict[str, Any] = {'organization_id': organization_id}
+        conditions: list[dict[str, Any]] = []
+        cleaned_search = search.strip()
+        if cleaned_search:
+            escaped = re.escape(cleaned_search)
+            conditions.append({
+                '$or': [
+                    {'transaction_id': {'$regex': escaped, '$options': 'i'}},
+                    {'id': {'$regex': escaped, '$options': 'i'}},
+                    {'customerName': {'$regex': escaped, '$options': 'i'}},
+                    {'merchantName': {'$regex': escaped, '$options': 'i'}},
+                    {'sender_account_id': {'$regex': escaped, '$options': 'i'}},
+                    {'receiver_account_id': {'$regex': escaped, '$options': 'i'}},
+                ],
+            })
+        if customer_id:
+            conditions.append({
+                '$or': [
+                    {'customerId': customer_id},
+                    {'customer_id': customer_id},
+                ],
+            })
+        if country and country != 'All':
+            conditions.append({'country': country})
+        if transaction_type:
+            escaped_type = re.escape(transaction_type)
+            conditions.append({
+                '$or': [
+                    {'transaction_type': {'$regex': f'^{escaped_type}$', '$options': 'i'}},
+                    {'type': {'$regex': f'^{escaped_type}$', '$options': 'i'}},
+                    {'channel': {'$regex': f'^{escaped_type}$', '$options': 'i'}},
+                ],
+            })
+        if date_from:
+            lower = date.fromisoformat(date_from[:10]).isoformat()
+            conditions.append({
+                '$or': [
+                    {'timestamp': {'$gte': lower}},
+                    {'date': {'$gte': lower}},
+                ],
+            })
+        if date_to:
+            upper = (date.fromisoformat(date_to[:10]) + timedelta(days=1)).isoformat()
+            conditions.append({
+                '$or': [
+                    {'timestamp': {'$lt': upper}},
+                    {'date': {'$lt': upper}},
+                ],
+            })
+        amount_filter: dict[str, float] = {}
+        if min_amount is not None:
+            amount_filter['$gte'] = min_amount
+        if max_amount is not None:
+            amount_filter['$lte'] = max_amount
+        if amount_filter:
+            conditions.append({'amount': amount_filter})
+        if conditions:
+            query['$and'] = conditions
+
+        direction = 1 if sort_order == 'asc' else -1
+        offset = (page - 1) * page_size
+        if cls.backend_mode() == 'mongodb':
+            collection = MongoDBClient.get_db()['transactions']
+            total = int(collection.count_documents(query))
+            if sort_by == 'amount':
+                sort = [('amount', direction), ('timestamp', direction)]
+            else:
+                sort = [('timestamp', direction), ('date', direction)]
+            docs = collection.find(query).sort(sort).skip(offset).limit(page_size)
+            return ([_strip_mongo_id(doc) for doc in docs if doc], total)
+
+        with _get_sqlite_conn() as conn:
+            rows = conn.execute(
+                'SELECT data_json FROM tenant_records WHERE collection = ? AND organization_id = ?',
+                ('transactions', organization_id),
+            ).fetchall()
+        items = [json.loads(row['data_json']) for row in rows]
+        needle = cleaned_search.lower()
+        filtered: list[dict[str, Any]] = []
+        for item in items:
+            if country and country != 'All' and str(item.get('country', '')).lower() != country.lower():
+                continue
+            if customer_id and str(item.get('customerId') or item.get('customer_id') or '') != customer_id:
+                continue
+            if transaction_type and str(item.get('transaction_type', item.get('type', item.get('channel', '')))).lower() != transaction_type.lower():
+                continue
+            if needle:
+                haystack = ' '.join(
+                    str(item.get(key, ''))
+                    for key in (
+                        'transaction_id', 'id', 'customerId', 'customer_id', 'customerName', 'merchantName',
+                        'sender_account_id', 'receiver_account_id',
+                    )
+                ).lower()
+                if needle not in haystack:
+                    continue
+            try:
+                amount = float(item.get('amount', 0))
+            except (TypeError, ValueError):
+                continue
+            if min_amount is not None and amount < min_amount:
+                continue
+            if max_amount is not None and amount > max_amount:
+                continue
+            record_date = str(item.get('timestamp') or item.get('date') or '')[:10]
+            if date_from and record_date < date_from[:10]:
+                continue
+            if date_to and record_date > date_to[:10]:
+                continue
+            filtered.append(item)
+        filtered.sort(
+            key=lambda item: (
+                float(item.get('amount', 0))
+                if sort_by == 'amount'
+                else str(item.get('timestamp') or item.get('date') or '')
+            ),
+            reverse=sort_order != 'asc',
+        )
+        total = len(filtered)
+        return filtered[offset:offset + page_size], total
+
+    @classmethod
     def get_org_item(
         cls,
         collection: str,
@@ -799,9 +949,13 @@ class DataStore:
             return _strip_mongo_id(doc)
         with _get_sqlite_conn() as conn:
             if organization_id is not None:
+                record_ids = [item_id]
+                if collection == 'transactions':
+                    record_ids.insert(0, json.dumps([organization_id, item_id], separators=(',', ':')))
+                placeholders = ','.join('?' for _ in record_ids)
                 row = conn.execute(
-                    'SELECT data_json FROM tenant_records WHERE collection = ? AND record_id = ? AND organization_id = ?',
-                    (collection, item_id, organization_id),
+                    f'SELECT data_json FROM tenant_records WHERE collection = ? AND organization_id = ? AND record_id IN ({placeholders}) LIMIT 1',
+                    (collection, organization_id, *record_ids),
                 ).fetchone()
             else:
                 row = conn.execute(
@@ -809,6 +963,45 @@ class DataStore:
                     (collection, item_id),
                 ).fetchone()
             return json.loads(row['data_json']) if row else None
+
+    @classmethod
+    def create_org_item(
+        cls,
+        collection: str,
+        id_field: str,
+        doc: dict[str, Any],
+    ) -> dict[str, Any]:
+        organization_id = str(doc.get('organization_id') or '')
+        if not organization_id:
+            raise ValueError('Organization-scoped records require organization_id')
+        record_id = str(doc[id_field])
+        if cls.get_org_item(collection, id_field, record_id, organization_id):
+            raise DuplicateOrgRecordError(f'{id_field} already exists in this organization')
+
+        if cls.backend_mode() == 'mongodb':
+            try:
+                MongoDBClient.get_db()[collection].insert_one(dict(doc))
+            except DuplicateKeyError as exc:
+                raise DuplicateOrgRecordError(f'{id_field} already exists in this organization') from exc
+            return dict(doc)
+
+        storage_id = (
+            json.dumps([organization_id, record_id], separators=(',', ':'))
+            if collection == 'transactions'
+            else record_id
+        )
+        try:
+            with _get_sqlite_conn() as conn:
+                conn.execute(
+                    """
+                    INSERT INTO tenant_records (collection, record_id, organization_id, data_json)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (collection, storage_id, organization_id, json.dumps(doc)),
+                )
+        except sqlite3.IntegrityError as exc:
+            raise DuplicateOrgRecordError(f'{id_field} already exists in this organization') from exc
+        return dict(doc)
 
     @classmethod
     def upsert_org_item(
@@ -820,12 +1013,17 @@ class DataStore:
         record_id = str(doc[id_field])
         organization_id = str(doc.get('organization_id', 'GLOBAL'))
         if cls.backend_mode() == 'mongodb':
+            query: dict[str, Any] = {id_field: record_id}
+            if collection == 'transactions':
+                query['organization_id'] = organization_id
             MongoDBClient.get_db()[collection].update_one(
-                {id_field: record_id},
+                query,
                 {'$set': dict(doc)},
                 upsert=True,
             )
             return dict(doc)
+        if collection == 'transactions':
+            record_id = json.dumps([organization_id, record_id], separators=(',', ':'))
         with _get_sqlite_conn() as conn:
             conn.execute(
                 """
@@ -838,6 +1036,90 @@ class DataStore:
                 (collection, record_id, organization_id, json.dumps(doc)),
             )
             return dict(doc)
+
+    @classmethod
+    def update_org_item_if_matches(
+        cls,
+        collection: str,
+        id_field: str,
+        item_id: str,
+        organization_id: str,
+        expected: dict[str, Any],
+        updates: dict[str, Any],
+    ) -> dict[str, Any] | None:
+        if not organization_id:
+            raise ValueError('Organization-scoped updates require organization_id')
+        query: dict[str, Any] = {id_field: item_id, 'organization_id': organization_id, **expected}
+        if cls.backend_mode() == 'mongodb':
+            document = MongoDBClient.get_db()[collection].find_one_and_update(
+                query,
+                {'$set': updates},
+                return_document=ReturnDocument.AFTER,
+            )
+            return _strip_mongo_id(document)
+
+        record_id = (
+            json.dumps([organization_id, item_id], separators=(',', ':'))
+            if collection == 'transactions'
+            else item_id
+        )
+        with _get_sqlite_conn() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute(
+                'SELECT data_json FROM tenant_records WHERE collection = ? AND record_id = ? AND organization_id = ?',
+                (collection, record_id, organization_id),
+            ).fetchone()
+            if not row:
+                return None
+            document = json.loads(row['data_json'])
+            if any(document.get(key) != value for key, value in expected.items()):
+                return None
+            document.update(updates)
+            conn.execute(
+                'UPDATE tenant_records SET data_json = ? WHERE collection = ? AND record_id = ? AND organization_id = ?',
+                (json.dumps(document), collection, record_id, organization_id),
+            )
+            return document
+
+    @classmethod
+    def add_org_alert_read(
+        cls,
+        alert_id: str,
+        organization_id: str,
+        user_id: str,
+    ) -> dict[str, Any] | None:
+        if not organization_id or not user_id:
+            raise ValueError('Organization and user IDs are required to mark an alert as read')
+        if cls.backend_mode() == 'mongodb':
+            collection = MongoDBClient.get_db()['alerts']
+            collection.update_one(
+                {'alert_id': alert_id, 'organization_id': organization_id},
+                {'$addToSet': {'read_by': user_id}},
+            )
+            return _strip_mongo_id(collection.find_one({
+                'alert_id': alert_id,
+                'organization_id': organization_id,
+            }))
+
+        with _get_sqlite_conn() as conn:
+            conn.execute('BEGIN IMMEDIATE')
+            row = conn.execute(
+                'SELECT data_json FROM tenant_records WHERE collection = ? AND record_id = ? AND organization_id = ?',
+                ('alerts', alert_id, organization_id),
+            ).fetchone()
+            if not row:
+                return None
+            document = json.loads(row['data_json'])
+            read_by = document.get('read_by')
+            if not isinstance(read_by, list):
+                read_by = []
+            if user_id not in read_by:
+                document['read_by'] = [*read_by, user_id]
+                conn.execute(
+                    'UPDATE tenant_records SET data_json = ? WHERE collection = ? AND record_id = ? AND organization_id = ?',
+                    (json.dumps(document), 'alerts', alert_id, organization_id),
+                )
+            return document
 
     @classmethod
     def count_org_items(cls, collection: str, organization_id: str | None = None) -> int:

@@ -17,7 +17,7 @@ import { createPortal } from 'react-dom';
 import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
-import { fetchOrgAlerts } from '../../services/api/analystApi';
+import { fetchOrgAlertSummary, markOrgAlertsRead } from '../../services/api/analystApi';
 import {
   ANALYST_ISSUE_SYNC_EVENT,
   fetchMyIssueReports,
@@ -28,6 +28,7 @@ import { ReportIssueModal } from '../issues/ReportIssueModal';
 const pathMap: Record<string, string> = {
   '/dashboard': 'Dashboard',
   '/transactions': 'Transactions',
+  '/fraud-transactions': 'Fraud Transactions',
   '/customers': 'Customers',
   '/investigations': 'Investigations',
   '/graph': 'Graph Explorer',
@@ -70,8 +71,8 @@ export const TopNavbar = () => {
   const loadNotifications = useCallback(async () => {
     if (!user || user.role !== 'ANALYST') return;
     try {
-      const [alerts, myReports] = await Promise.all([
-        fetchOrgAlerts().catch(() => [] as Alert[]),
+      const [alertSummary, myReports] = await Promise.all([
+        fetchOrgAlertSummary().catch(() => ({ alerts: [] as Alert[], unread_count: 0 })),
         fetchMyIssueReports().catch(() => [] as IssueReport[]),
       ]);
 
@@ -86,8 +87,8 @@ export const TopNavbar = () => {
           to: '/my-reports',
         }));
 
-      const alertItems: NavbarNotification[] = alerts
-        .filter((a) => a.status === 'New' || a.status === 'Investigating')
+      const alertItems: NavbarNotification[] = alertSummary.alerts
+        .filter((a) => !a.is_read)
         .slice(0, 6)
         .map((a) => ({
           id: `alt-${a.id}-${a.status}`,
@@ -126,12 +127,18 @@ export const TopNavbar = () => {
     const next = Array.from(new Set([...readIds, ...notifications.map((n) => n.id)]));
     setReadIds(next);
     sessionStorage.setItem('finguard-read-notifs', JSON.stringify(next));
+    if (notifications.some((item) => item.kind === 'alert')) {
+      void markOrgAlertsRead().then(() => loadNotifications());
+    }
   };
 
   const openNotificationItem = (item: NavbarNotification) => {
     const next = Array.from(new Set([...readIds, item.id]));
     setReadIds(next);
     sessionStorage.setItem('finguard-read-notifs', JSON.stringify(next));
+    if (item.kind === 'alert') {
+      void markOrgAlertsRead().then(() => loadNotifications());
+    }
     setNotifOpen(false);
     navigate(item.to);
   };

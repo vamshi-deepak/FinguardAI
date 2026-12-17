@@ -9,6 +9,7 @@ import ResetPasswordPage from './pages/auth/ResetPasswordPage';
 import DashboardPage from './pages/dashboard/DashboardPage';
 import TransactionsPage from './pages/transactions/TransactionsPage';
 import TransactionDetailPage from './pages/transactions/TransactionDetailPage';
+import FraudTransactionsPage from './pages/transactions/FraudTransactionsPage';
 import CustomersPage from './pages/customers/CustomersPage';
 import CustomerDetailPage from './pages/customers/CustomerDetailPage';
 import InvestigationsPage from './pages/investigations/InvestigationsPage';
@@ -60,6 +61,7 @@ function App() {
             <Route element={<Layout />}>
               <Route path="/dashboard" element={<DashboardPage />} />
               <Route path="/transactions" element={<TransactionsPage />} />
+              <Route path="/fraud-transactions" element={<FraudTransactionsPage />} />
               <Route path="/transactions/:id" element={<TransactionDetailPage />} />
               <Route path="/customers" element={<CustomersPage />} />
               <Route path="/customers/:id" element={<CustomerDetailPage />} />

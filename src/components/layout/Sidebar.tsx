@@ -1,10 +1,13 @@
 import { NavLink } from 'react-router-dom';
-import { BarChart3, Bell, BriefcaseBusiness, ChevronLeft, Database, FileText, LayoutDashboard, ShieldCheck, Sparkles, Users, WalletCards } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { BarChart3, Bell, BriefcaseBusiness, ChevronLeft, Database, FileText, LayoutDashboard, ShieldAlert, ShieldCheck, Sparkles, Users, WalletCards } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { useAuth } from '../../context/AuthContext';
+import { fetchOrgAlertSummary, ORG_ALERTS_READ_EVENT } from '../../services/api/analystApi';
 
 const navItems = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/transactions', label: 'Transactions', icon: WalletCards },
+  { to: '/fraud-transactions', label: 'Fraud Transactions', icon: ShieldAlert },
   { to: '/customers', label: 'Customers', icon: Users },
   { to: '/investigations', label: 'Investigations', icon: BriefcaseBusiness },
   { to: '/graph', label: 'Graph Explorer', icon: Database },
@@ -16,8 +19,38 @@ const navItems = [
 
 export const Sidebar = () => {
   const [collapsed, setCollapsed] = useState(false);
+  const [unreadAlerts, setUnreadAlerts] = useState(0);
+  const { user } = useAuth();
 
   const visibleItems = useMemo(() => navItems, []);
+
+  useEffect(() => {
+    if (user?.role !== 'ANALYST') {
+      setUnreadAlerts(0);
+      return;
+    }
+
+    let active = true;
+    const refresh = async () => {
+      try {
+        const summary = await fetchOrgAlertSummary();
+        if (active) setUnreadAlerts(summary.unread_count);
+      } catch {
+        // Keep the last known badge count on transient API failures.
+      }
+    };
+    const onAlertsRead = () => setUnreadAlerts(0);
+    void refresh();
+    const intervalId = window.setInterval(() => void refresh(), 10000);
+    window.addEventListener('focus', refresh);
+    window.addEventListener(ORG_ALERTS_READ_EVENT, onAlertsRead);
+    return () => {
+      active = false;
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', refresh);
+      window.removeEventListener(ORG_ALERTS_READ_EVENT, onAlertsRead);
+    };
+  }, [user]);
 
   return (
     <aside className={`hidden border-r border-slate-200/80 bg-slate-950/95 text-slate-100 shadow-2xl transition-all duration-300 lg:flex lg:flex-col ${collapsed ? 'w-20' : 'w-72'}`}>
@@ -48,7 +81,7 @@ export const Sidebar = () => {
             to={to}
             title={collapsed ? label : undefined}
             className={({ isActive }) =>
-              `group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition-all duration-200 ${
+              `group relative flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition-all duration-200 ${
                 isActive
                   ? 'bg-blue-500/20 text-blue-200 ring-1 ring-blue-400/30'
                   : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
@@ -57,6 +90,11 @@ export const Sidebar = () => {
           >
             <Icon className="h-4 w-4 shrink-0" />
             {!collapsed && <span>{label}</span>}
+            {label === 'Alerts' && unreadAlerts > 0 && (
+              <span className={`ml-auto inline-flex min-w-5 items-center justify-center rounded-full bg-red-500 px-1.5 py-0.5 text-[10px] font-semibold text-white ${collapsed ? 'absolute ml-0 -mt-7 translate-x-4' : ''}`}>
+                {unreadAlerts > 99 ? '99+' : unreadAlerts}
+              </span>
+            )}
           </NavLink>
         ))}
       </nav>

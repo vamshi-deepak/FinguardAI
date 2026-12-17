@@ -82,7 +82,21 @@ class MongoDBClient:
         ):
             db[coll].create_index('organization_id')
 
-        db.transactions.create_index('transaction_id', unique=True)
+        transaction_indexes = db.transactions.index_information()
+        for index_name, index_info in transaction_indexes.items():
+            if (
+                index_info.get('unique')
+                and index_info.get('key') == [('transaction_id', 1)]
+            ):
+                db.transactions.drop_index(index_name)
+        db.transactions.create_index(
+            [('organization_id', 1), ('transaction_id', 1)],
+            unique=True,
+            name='organization_transaction_id_unique',
+        )
+        db.transactions.create_index([('organization_id', 1), ('timestamp', -1)])
+        db.transactions.create_index([('organization_id', 1), ('amount', 1)])
+        db.transactions.create_index([('organization_id', 1), ('customerId', 1)])
         db.transactions.create_index('account_id')
         db.transactions.create_index('timestamp')
 

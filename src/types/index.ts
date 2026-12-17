@@ -148,8 +148,9 @@ export interface Customer {
   id: string;
   name: string;
   country: string;
+  accountNumber?: string;
   accountCount: number;
-  riskScore: number;
+  riskScore: number | null;
   fraudCases: number;
   status: 'Active' | 'Monitoring' | 'Blocked';
   lastActivity: string;
@@ -197,14 +198,36 @@ export interface Transaction {
   amount: number;
   currency: 'INR' | 'USD' | 'EUR' | 'GBP' | 'AED';
   date: string;
+  timestamp?: string;
+  location?: string;
   country: string;
-  riskScore: number;
-  fraudProbability: number;
-  fraudStatus: 'Suspicious' | 'Review' | 'Legitimate' | 'High Risk';
-  status: TransactionStatus;
+  riskScore?: number;
+  fraudProbability?: number;
+  fraudStatus: 'Suspicious' | 'Review' | 'Legitimate' | 'High Risk' | 'Fraudulent' | 'Not analyzed';
+  status: TransactionStatus | 'PENDING' | 'COMPLETED' | 'FLAGGED' | 'REVIEW' | 'DECLINED';
+  status_label?: string;
   accountId: string;
   deviceId: string;
   ipId: string;
+  transactionType?: string;
+  transaction_id?: string;
+  channel?: string;
+  sender_account_id?: string;
+  receiver_account_id?: string;
+  device_id?: string;
+  ip_address?: string;
+  payment_method?: string;
+  description?: string;
+  organization_id?: string;
+  organization_name?: string;
+  created_by_name?: string;
+  manualFlagReason?: string;
+  manualFlaggedByName?: string;
+  manualFlaggedAt?: string;
+  fraudOutcome?: 'Fraud' | 'Not Fraud' | null;
+  fraudOutcomeReason?: string;
+  fraudOutcomeByName?: string;
+  fraudOutcomeAt?: string;
 }
 
 export interface Alert {
@@ -216,6 +239,10 @@ export interface Alert {
   assignedAnalyst: string;
   timestamp: string;
   status: AlertStatus;
+  riskScore?: number | null;
+  reason?: string;
+  read_by?: string[];
+  is_read?: boolean;
 }
 
 export interface Investigation {
@@ -223,9 +250,17 @@ export interface Investigation {
   transactionId: string;
   customer: string;
   analyst: string;
-  risk: number;
+  risk: number | null;
   status: InvestigationStatus;
   timestamp: string;
+  assigned_analyst_id?: string | null;
+  flagged_by_name?: string;
+  reason?: string;
+  outcome?: 'Fraud' | 'Not Fraud' | null;
+  outcome_reason?: string | null;
+  resolved_by_name?: string;
+  resolved_at?: string;
+  updated_at?: string;
 }
 
 export interface GraphNode {

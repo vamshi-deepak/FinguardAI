@@ -8,7 +8,7 @@ const CustomerDetailPage = () => {
   const { id } = useParams();
   const [customer, setCustomer] = useState<Customer | null>(null);
   const [relatedTransactions, setRelatedTransactions] = useState<Transaction[]>([]);
-  const [accounts, setAccounts] = useState<Array<{ account_id: string; status: string; risk_score: number; device_id: string }>>([]);
+  const [accounts, setAccounts] = useState<Array<{ account_id: string; status: string; risk_score: number | null; device_id: string }>>([]);
   const [notFound, setNotFound] = useState(false);
 
   useEffect(() => {
@@ -44,6 +44,7 @@ const CustomerDetailPage = () => {
     <div className="space-y-6">
       <div className="flex items-center justify-between gap-3">
         <Link to="/customers" className="inline-flex items-center gap-2 text-sm text-blue-500"><ArrowLeft className="h-4 w-4" /> Back to customers</Link>
+        <Link to={`/transactions?customer_id=${encodeURIComponent(customer.id)}`} className="rounded-xl bg-gradient-to-r from-blue-500 to-cyan-500 px-4 py-2 text-sm font-medium text-white">View all transactions</Link>
       </div>
 
       <div className="card-surface p-6">
@@ -52,11 +53,12 @@ const CustomerDetailPage = () => {
             <div className="text-xs uppercase tracking-[0.22em] text-blue-500">Customer profile</div>
             <h1 className="mt-2 text-3xl font-semibold text-slate-900 dark:text-white">{customer.name}</h1>
           </div>
-          <div className="rounded-2xl border border-blue-500/20 bg-blue-500/10 px-4 py-3 text-sm text-blue-600 dark:text-blue-300">Risk score: {customer.riskScore}</div>
+          <div className="rounded-2xl border border-blue-500/20 bg-blue-500/10 px-4 py-3 text-sm text-blue-600 dark:text-blue-300">Risk score: {customer.riskScore ?? 'Not analyzed'}</div>
         </div>
 
         <div className="mt-6 grid gap-4 md:grid-cols-2 xl:grid-cols-4">
           <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800"><div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400"><UserRound className="h-4 w-4 text-blue-500" /> Customer ID</div><div className="mt-2 font-semibold">{customer.id}</div></div>
+          <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800"><div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400"><Building2 className="h-4 w-4 text-emerald-500" /> Account number</div><div className="mt-2 font-semibold">{customer.accountNumber || '—'}</div></div>
           <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800"><div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400"><Globe2 className="h-4 w-4 text-cyan-500" /> Country</div><div className="mt-2 font-semibold">{customer.country}</div></div>
           <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800"><div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400"><Building2 className="h-4 w-4 text-emerald-500" /> Account status</div><div className="mt-2 font-semibold">{customer.status}</div></div>
           <div className="rounded-2xl border border-slate-200 p-4 dark:border-slate-800"><div className="flex items-center gap-2 text-sm text-slate-500 dark:text-slate-400"><ShieldAlert className="h-4 w-4 text-amber-500" /> Fraud history</div><div className="mt-2 font-semibold">{customer.fraudCases} cases</div></div>
@@ -82,9 +84,12 @@ const CustomerDetailPage = () => {
                     <td className="py-2 pr-4 font-medium text-blue-500"><Link to={`/transactions/${transaction.id}`}>{transaction.id}</Link></td>
                     <td className="py-2 pr-4">{transaction.merchantName}</td>
                     <td className="py-2 pr-4">{transaction.amount.toLocaleString()}</td>
-                    <td className="py-2 pr-4">{transaction.riskScore}</td>
+                    <td className="py-2 pr-4">{transaction.riskScore ?? '—'}</td>
                   </tr>
                 ))}
+                {relatedTransactions.length === 0 && (
+                  <tr><td colSpan={4} className="py-4 text-slate-500">No transactions recorded for this customer yet.</td></tr>
+                )}
               </tbody>
             </table>
           </div>
