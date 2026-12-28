@@ -4,6 +4,8 @@ pydantic==2.9.2
 pydantic-settings==2.5.2
 python-dotenv==1.0.1
 pymongo==4.9.1
+pymysql==1.1.1
+cryptography>=42.0.0
 neo4j==5.25.0
 google-genai==1.0.0
 pandas==2.2.3

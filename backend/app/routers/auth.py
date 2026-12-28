@@ -12,6 +12,7 @@ from app.core.security import create_access_token, hash_password, verify_passwor
 from app.db.store import DataStore
 from app.models.organization import OrganizationPublicRegistration
 from app.services.audit_service import log_activity
+from app.services.neo4j_sync_service import Neo4jSyncService
 
 router = APIRouter()
 
@@ -209,6 +210,7 @@ def register_organization(payload: OrganizationPublicRegistration) -> dict:
         'created_at': now_iso,
     }
     created = DataStore.create_organization(doc)
+    Neo4jSyncService.sync_organization(created)
     log_activity(
         user_id=org_id,
         actor_name=created['organization_name'],
@@ -315,6 +317,7 @@ def activate_analyst_account(payload: ActivateAccountPayload) -> dict:
         },
     ) or user
     DataStore.mark_activation_token_used(record['token'])
+    Neo4jSyncService.sync_user(updated)
 
     log_activity(
         user_id=user['user_id'],

@@ -14,6 +14,7 @@ from app.db.store import DataStore, DuplicateOrgRecordError
 from app.services.audit_service import log_activity
 from app.services.customer_service import save_transaction_customer
 from app.services.manual_fraud_service import flag_transaction_for_investigation
+from app.services.neo4j_sync_service import Neo4jSyncService
 from app.services.rule_engine import RuleEngine
 
 router = APIRouter()
@@ -348,6 +349,7 @@ def process_bulk_csv(
                                 result.pop('analysis', None)
                             else:
                                 result['transaction_id'] = transaction_id
+                                Neo4jSyncService.sync_transaction(transaction)
                     except Exception:
                         result.update({
                             'status': 'failed',
@@ -401,6 +403,7 @@ def create_transaction(
             detail='A transaction with this ID already exists in your organization.',
         ) from exc
 
+    Neo4jSyncService.sync_transaction(transaction)
     log_activity(
         user_id=current_user['user_id'],
         actor_name=current_user['name'],
@@ -623,6 +626,8 @@ def flag_transaction_route(
         current_user,
         payload.reason,
     )
+    Neo4jSyncService.sync_transaction(flagged['transaction'])
+    Neo4jSyncService.sync_investigation(flagged['investigation'])
     log_activity(
         user_id=current_user['user_id'],
         actor_name=current_user['name'],

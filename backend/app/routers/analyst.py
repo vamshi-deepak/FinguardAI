@@ -27,6 +27,7 @@ from app.services.manual_fraud_service import (
     mark_organization_alerts_read,
     resolve_investigation,
 )
+from app.services.neo4j_sync_service import Neo4jSyncService
 
 router = APIRouter(dependencies=[Depends(get_current_user)])
 
@@ -189,6 +190,8 @@ def _create_customer_records(payload: CustomerCreatePayload, organization_id: st
             status_code=409,
             detail='This account number or customer is already registered.',
         ) from exc
+    Neo4jSyncService.sync_customer(customer)
+    Neo4jSyncService.sync_account(account)
     return customer
 
 
@@ -371,6 +374,7 @@ def claim_investigation_route(
         current_user,
         payload.take_over,
     )
+    Neo4jSyncService.sync_investigation(investigation)
     log_activity(
         user_id=current_user['user_id'],
         actor_name=current_user['name'],
@@ -398,6 +402,8 @@ def resolve_investigation_route(
         payload.outcome,
         payload.reason,
     )
+    Neo4jSyncService.sync_transaction(resolved['transaction'])
+    Neo4jSyncService.sync_investigation(resolved['investigation'])
     log_activity(
         user_id=current_user['user_id'],
         actor_name=current_user['name'],
@@ -527,11 +533,27 @@ def get_graph_entities(
     entity_type: str = Query(default='All'),
     org_id: str | None = Depends(get_scoped_organization_id),
 ) -> dict:
-    nodes = DataStore.list_org_items('graph_nodes', org_id)
-    edges = DataStore.list_org_items('graph_edges', org_id)
-    if entity_type != 'All':
-        nodes = [n for n in nodes if n.get('type') == entity_type]
-    return {'status': 'success', 'organization_id': org_id, 'nodes': nodes, 'edges': edges}
+    return Neo4jSyncService.get_organization_graph(org_id, entity_type=entity_type)
+
+
+@router.post('/graph/sync')
+def sync_organization_graph_route(
+    org_id: str | None = Depends(get_scoped_organization_id),
+) -> dict:
+    return Neo4jSyncService.sync_all_from_mysql_and_mongo(organization_id=org_id)
+
+
+@router.get('/graph/context/{transaction_id}')
+def get_transaction_graph_context_route(
+    transaction_id: str,
+    org_id: str | None = Depends(get_scoped_organization_id),
+) -> dict:
+    if not org_id:
+        raise HTTPException(status_code=400, detail='Organization context is required.')
+    context = Neo4jSyncService.get_ml_ready_context(transaction_id, org_id)
+    if not context:
+        raise HTTPException(status_code=404, detail='Transaction not found for your organization.')
+    return {'status': 'success', 'context': context}
 
 
 @router.get('/analytics')

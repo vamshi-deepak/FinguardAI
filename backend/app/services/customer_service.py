@@ -4,6 +4,7 @@ import uuid
 from typing import Any
 
 from app.db.store import DataStore
+from app.services.neo4j_sync_service import Neo4jSyncService
 
 
 def customer_id_for_account(organization_id: str, account_id: str) -> str:
@@ -72,4 +73,5 @@ def save_transaction_customer(
         'source_account_id': account_id,
     }
     DataStore.upsert_org_item('customers', 'customer_id', customer_record)
+    Neo4jSyncService.sync_customer(customer_record)
     return customer_id

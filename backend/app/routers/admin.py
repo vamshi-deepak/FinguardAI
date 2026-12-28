@@ -21,6 +21,7 @@ from app.models.user import (
     UserStatus,
 )
 from app.services.audit_service import log_activity
+from app.services.neo4j_sync_service import Neo4jSyncService
 
 router = APIRouter(dependencies=[Depends(require_admin)])
 
@@ -244,6 +245,7 @@ def create_organization(
         'created_at': now_iso,
     }
     created = DataStore.create_organization(doc)
+    Neo4jSyncService.sync_organization(created)
     log_activity(
         user_id=admin['user_id'],
         actor_name=admin['name'],
@@ -345,6 +347,7 @@ def approve_organization(
             'approved_by': admin['email'],
         },
     ) or existing
+    Neo4jSyncService.sync_organization(updated)
     log_activity(
         user_id=admin['user_id'],
         actor_name=admin['name'],
@@ -496,6 +499,7 @@ def create_analyst(
         'created_at': datetime.now(timezone.utc).isoformat(),
     }
     created = DataStore.create_user(doc)
+    Neo4jSyncService.sync_user(created)
     log_activity(
         user_id=admin['user_id'],
         actor_name=admin['name'],
@@ -678,6 +682,7 @@ def create_analyst_with_activation(
         'created_at': now_iso,
     }
     created = DataStore.create_user(doc)
+    Neo4jSyncService.sync_user(created)
     token, activation_link = _issue_activation_link(created, org['organization_id'])
 
     log_activity(
@@ -751,6 +756,7 @@ def grant_analyst_access(
             'access_status': 'GRANTED',
         },
     ) or existing
+    Neo4jSyncService.sync_user(updated)
 
     log_activity(
         user_id=admin['user_id'],

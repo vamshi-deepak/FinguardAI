@@ -1,16 +1,16 @@
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
-import os
-import tempfile
 import unittest
-from pathlib import Path
 from unittest.mock import patch
 
+import pymysql
 from fastapi import HTTPException
 from pydantic import ValidationError
 
 from app.db.mongodb import MongoDBClient
+from app.db.mysql import MySQLClient
 from app.db.store import DataStore, DuplicateOrgRecordError
 from app.routers.transactions import TransactionCreatePayload, create_transaction, list_transactions
 
@@ -248,22 +248,84 @@ class TransactionRouteTests(unittest.TestCase):
         self.assertEqual(raised.exception.status_code, 409)
 
 
-class SQLiteTenantTransactionTests(unittest.TestCase):
+class _InMemoryMySQLCursor:
+    def __init__(self, store_rows: dict[tuple[str, str], tuple[str, str]]):
+        self._rows = store_rows
+        self._result: list[dict] = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        return False
+
+    def execute(self, sql: str, params=()):
+        normalized = ' '.join(sql.split())
+        if normalized.startswith('SELECT data_json FROM tenant_records WHERE collection_name = %s AND organization_id = %s AND record_id IN'):
+            collection, org_id, *record_ids = params
+            found = []
+            for rid in record_ids:
+                if (collection, rid) in self._rows and self._rows[(collection, rid)][0] == org_id:
+                    found.append({'data_json': self._rows[(collection, rid)][1]})
+                    break
+            self._result = found
+        elif normalized.startswith('SELECT data_json FROM tenant_records WHERE collection_name = %s AND record_id = %s AND organization_id = %s'):
+            collection, rid, org_id = params
+            item = self._rows.get((collection, rid))
+            self._result = [{'data_json': item[1]}] if item and item[0] == org_id else []
+        elif normalized.startswith('SELECT data_json FROM tenant_records WHERE collection_name = %s AND organization_id = %s'):
+            collection, org_id = params
+            self._result = [
+                {'data_json': val[1]}
+                for (c, _rid), val in self._rows.items()
+                if c == collection and val[0] == org_id
+            ]
+        elif normalized.startswith('INSERT INTO tenant_records'):
+            collection, rid, org_id, data_json = params
+            if (collection, rid) in self._rows and 'ON DUPLICATE KEY UPDATE' not in normalized:
+                raise pymysql.err.IntegrityError(1062, 'Duplicate entry')
+            self._rows[(collection, rid)] = (org_id, data_json)
+            self._result = []
+        elif normalized.startswith('UPDATE tenant_records SET data_json = %s'):
+            data_json, collection, rid, org_id = params
+            if (collection, rid) in self._rows and self._rows[(collection, rid)][0] == org_id:
+                self._rows[(collection, rid)] = (org_id, data_json)
+            self._result = []
+
+    def fetchone(self):
+        return self._result[0] if self._result else None
+
+    def fetchall(self):
+        return list(self._result)
+
+
+class _InMemoryMySQLConnection:
+    def __init__(self, store_rows: dict[tuple[str, str], tuple[str, str]]):
+        self._rows = store_rows
+
+    def cursor(self):
+        return _InMemoryMySQLCursor(self._rows)
+
+
+class MySQLTenantTransactionTests(unittest.TestCase):
     def setUp(self):
-        self.temp_dir = tempfile.TemporaryDirectory()
-        self.db_path = str(Path(self.temp_dir.name) / 'test.db')
-        self.old_initialized = DataStore._sqlite_initialized
-        DataStore._sqlite_initialized = False
-        self.env_patch = patch.dict(os.environ, {'SQLITE_DB_PATH': self.db_path})
-        self.env_patch.start()
-        self.mongo_patch = patch.object(MongoDBClient, 'is_available', return_value=False)
-        self.mongo_patch.start()
+        self.tenant_rows: dict[tuple[str, str], tuple[str, str]] = {}
+
+        @contextmanager
+        def fake_mysql_conn():
+            yield _InMemoryMySQLConnection(self.tenant_rows)
+
+        self.mysql_conn_patch = patch('app.db.store._get_mysql_conn', side_effect=fake_mysql_conn)
+        self.mysql_avail_patch = patch.object(MySQLClient, 'is_available', return_value=True)
+        self.mongo_avail_patch = patch.object(MongoDBClient, 'is_available', return_value=False)
+        self.mysql_conn_patch.start()
+        self.mysql_avail_patch.start()
+        self.mongo_avail_patch.start()
 
     def tearDown(self):
-        self.mongo_patch.stop()
-        self.env_patch.stop()
-        DataStore._sqlite_initialized = self.old_initialized
-        self.temp_dir.cleanup()
+        self.mongo_avail_patch.stop()
+        self.mysql_avail_patch.stop()
+        self.mysql_conn_patch.stop()
 
     def test_same_id_is_unique_per_organization_and_reads_are_scoped(self):
         org_a_tx = {'organization_id': 'ORG-A', 'transaction_id': 'TX-SAME', 'amount': 15}
@@ -390,10 +452,6 @@ class SQLiteTenantTransactionTests(unittest.TestCase):
         ]
 
         class FakeCursor:
-            def fetchall(self):
-                return stored_rows
-
-        class FakeConnection:
             def __enter__(self):
                 return self
 
@@ -401,11 +459,22 @@ class SQLiteTenantTransactionTests(unittest.TestCase):
                 return False
 
             def execute(self, *_args):
+                return None
+
+            def fetchall(self):
+                return stored_rows
+
+        class FakeConnection:
+            def cursor(self):
                 return FakeCursor()
 
-        with patch.object(DataStore, 'backend_mode', return_value='sqlite'), patch(
-            'app.db.store._get_sqlite_conn',
-            return_value=FakeConnection(),
+        @contextmanager
+        def fake_conn():
+            yield FakeConnection()
+
+        with patch.object(DataStore, 'backend_mode', return_value='mysql'), patch(
+            'app.db.store._get_mysql_conn',
+            side_effect=fake_conn,
         ):
             rows, total = DataStore.list_org_transactions('ORG-A', customer_id='C-A')
 

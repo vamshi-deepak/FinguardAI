@@ -7,7 +7,7 @@ from app.db.neo4j import Neo4jClient
 
 
 def _neo4j_session():
-    return Neo4jClient.get_driver().session(database=os.getenv('NEO4J_DATABASE', 'neo4j'))
+    return Neo4jClient.session()
 
 
 def analyze_graph_relationships(account_id: str) -> dict[str, Any]:
